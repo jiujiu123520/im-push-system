@@ -45,6 +45,9 @@
 
   var swRegistration = null;
   var subscription = null;
+  // initPush 是否已拿到浏览器侧的真实订阅结果（getSubscription 已返回）。
+  // 用于冷启动乐观渲染：真实结果没到之前，本地缓存说订阅过就先显示「确认中」
+  var subChecked = false;
   var searchTimer = null;
 
   // ---------- DOM ----------
@@ -133,6 +136,13 @@
     if (!hbStateEl) { return; }
 
     if (!subscription) {
+      // 乐观渲染：initPush 还没拿到真实订阅、但本地缓存说订阅过——
+      // 先显示「确认中」而不是红色「无订阅」，冷启动几秒差值只影响观感
+      if (!subChecked && state.wasSubscribed) {
+        hbStateEl.textContent = '推送状态：✅ 已订阅（确认中…）';
+        hbStateEl.className = 'hb-state hb-ok';
+        return;
+      }
       hbStateEl.textContent = '推送状态：⚠️ 无订阅';
       hbStateEl.className = 'hb-state hb-bad';
       return;
@@ -284,6 +294,24 @@
     if (ok && onOk) { onOk(); } else if (onFail) { onFail(); }
   }
 
+  // 一键复制：复制单条消息的完整正文。
+  // 取原始文本 m.content 而非渲染后的 HTML，且不受长文折叠影响——折叠状态下也能拿到全文。
+  function onCopyMessage(id) {
+    var m = null;
+    for (var i = 0; i < state.messages.length; i++) {
+      if (state.messages[i].id === id) { m = state.messages[i]; break; }
+    }
+    var text = m ? String(m.content || '') : '';
+    if (!text) { setStatus('该消息没有正文'); return; }
+    var okMsg = function () { setStatus('已复制正文全文'); };
+    var failMsg = function () { setStatus('复制失败，请长按正文手动复制'); };
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(okMsg).catch(function () { fallbackCopy(text, okMsg, failMsg); });
+    } else {
+      fallbackCopy(text, okMsg, failMsg);
+    }
+  }
+
   function isIOS() {
     return /iPad|iPhone|iPod/.test(navigator.userAgent) ||
       (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -425,7 +453,9 @@
         (expanded ? '收起' : '展开') + '</button>';
     }
 
-    html += '<div class="message-time">' + time + '</div></div>';
+    html += '<div class="message-time"><span>' + time + '</span>' +
+      '<button class="message-copy" data-act="copy" data-id="' + id + '">复制</button>' +
+      '</div></div>';
     return html;
   }
 
@@ -479,6 +509,49 @@
     }
   }
 
+  // ---------- 增量渲染 ----------
+  // render() 是整列 innerHTML 重建，消息攒多后在 iOS 上有可感知卡顿；
+  // 高频路径（同步新增 / 删除 / 加载更多 / 搜索）只动变化的部分。
+
+  function renderIncremental(newOnes) {
+    var prevHeight = document.body.scrollHeight;
+    var prevY = window.scrollY;
+    var emptyEl = messageList.querySelector('.empty');
+    if (emptyEl) { emptyEl.remove(); }
+    // newOnes 与 state.messages 同序（id 倒序），直接拼进列表头
+    var html = '';
+    newOnes.forEach(function (m) { html += renderItem(m); });
+    messageList.insertAdjacentHTML('afterbegin', html);
+    // 与 renderKeepingScroll 同一套补偿：用户正在下方看旧消息时不被顶走
+    if (prevY > 0) {
+      var delta = document.body.scrollHeight - prevHeight;
+      if (delta !== 0) { window.scrollTo(0, prevY + delta); }
+    }
+    renderFooter();
+    applyPendingHighlight();
+  }
+
+  function removeItemNode(id) {
+    var el = messageList.querySelector('.message-item[data-id="' + id + '"]');
+    if (el) { el.remove(); }
+    // 删完了要回到空态提示，交给全量渲染
+    if (!messageList.querySelector('.message-item')) { render(); return; }
+    renderFooter();
+  }
+
+  // 搜索过滤只切换卡片显隐；DOM 里没有卡片（空态）或匹配为 0 时回退全量渲染
+  function renderSearch() {
+    var list = visibleMessages();
+    var nodes = messageList.querySelectorAll('.message-item');
+    if (!nodes.length || !list.length) { render(); return; }
+    var matched = {};
+    list.forEach(function (m) { matched[m.id] = 1; });
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.toggle('hidden', !matched[Number(nodes[i].getAttribute('data-id'))]);
+    }
+    renderFooter(list.length);
+  }
+
   // 通知里的 message_id 是业务字符串（如 msg_xxx / test_xxx），不是数据库自增 id，
   // 所以要先在本地归档里按 message_id 反查，找不到就留待下一轮 render（同步到之后自然会命中）
   function resolveHighlightId() {
@@ -525,12 +598,14 @@
   }
 
   function mergeMessages(list) {
-    if (!list || !list.length) { return Promise.resolve(0); }
+    if (!list || !list.length) { return Promise.resolve([]); }
 
     var index = {};
-    state.messages.forEach(function (m) { index[m.id] = m; });
+    var prevIds = {};
+    state.messages.forEach(function (m) { index[m.id] = m; prevIds[m.id] = 1; });
 
     var fresh = [];
+    var newOnes = [];   // 本轮真正新进的，供增量渲染 prepend（其余路径忽略）
 
     list.forEach(function (raw) {
       var id = Number(raw.id);
@@ -541,6 +616,7 @@
       var m = raw;
       m.id = id;
       index[id] = m;
+      if (!prevIds[id]) { newOnes.push(m); }
       fresh.push(m);
     });
 
@@ -548,7 +624,7 @@
       .map(function (k) { return index[k]; })
       .sort(function (a, b) { return b.id - a.id; });
 
-    return PushDB.Messages.putMany(fresh);
+    return PushDB.Messages.putMany(fresh).then(function () { return newOnes; });
   }
 
   // 拉取最新一页（before_id=0 表示从最新开始）
@@ -559,7 +635,7 @@
     renderFooter();
 
     return fetchMessages(0).then(function (res) {
-      return mergeMessages(res.list).then(function () {
+      return mergeMessages(res.list).then(function (newOnes) {
         var localMinId = state.messages.length ? state.messages[state.messages.length - 1].id : 0;
         var pageMinId = res.list.length ? Number(res.list[res.list.length - 1].id) : 0;
 
@@ -572,11 +648,17 @@
           state.hasMore = !!res.meta.has_more;
           if (!res.list.length) { state.hasMore = false; }
         }
-        return persistState();
+        return persistState().then(function () { return newOnes; });
       });
-    }).then(function () {
+    }).then(function (newOnes) {
       state.loading = false;
-      renderKeepingScroll();
+      // 增量渲染：只是新增消息时只 prepend 新卡片，不整列重建。
+      // 带搜索词或待高亮深链时过滤/定位语义复杂，走全量。
+      if (newOnes && newOnes.length && !state.keyword && !state.pendingHighlight) {
+        renderIncremental(newOnes);
+      } else {
+        renderKeepingScroll();
+      }
       if (!silent) { setStatus('消息已刷新'); }
     }).catch(function () {
       state.loading = false;
@@ -597,6 +679,9 @@
   // 回到前台：刷新订阅活跃时间 + 拉一次最新消息
   function onForeground() {
     if (document.visibilityState !== 'visible') { return; }
+    // 每次打开 PWA 都回到顶部：iOS 恢复冻结页面时会原样保留上次的滚动位置，
+    // 而最新消息插在列表顶部——停在旧位置等于漏看新消息，还要手动往上拉
+    window.scrollTo(0, 0);
     // 用户可能刚按提示去「设置 → 通知」里改过权限，回来后重新读一次，
     // 免得页面还显示着旧状态让人以为没生效
     renderPermission();
@@ -619,7 +704,7 @@
     renderFooter();
 
     return fetchMessages(cursor).then(function (res) {
-      return mergeMessages(res.list).then(function () {
+      return mergeMessages(res.list).then(function (newOnes) {
         if (!res.list.length) {
           state.hasMore = false;
         } else {
@@ -633,11 +718,19 @@
             state.hasMore = !!res.meta.has_more;
           }
         }
-        return persistState();
+        return persistState().then(function () { return newOnes; });
       });
-    }).then(function () {
+    }).then(function (newOnes) {
       state.loading = false;
-      render();
+      // 增量：加载更多只是在列表尾追加，无需整列重建
+      if (newOnes && newOnes.length && !state.keyword) {
+        var html = '';
+        newOnes.forEach(function (m) { html += renderItem(m); });
+        messageList.insertAdjacentHTML('beforeend', html);
+        renderFooter();
+      } else {
+        render();
+      }
     }).catch(function () {
       state.loading = false;
       renderFooter();
@@ -664,8 +757,8 @@
 
     PushDB.Messages.remove(id)
       .then(persistState)
-      .then(function () { render(); })
-      .catch(function () { render(); });
+      .then(function () { removeItemNode(id); })
+      .catch(function () { removeItemNode(id); });
   }
 
   function onClear() {
@@ -732,6 +825,10 @@
         app_version: APP_VERSION
       })
     }).then(function (resp) {
+      // 重新登记成功本身就是一次与服务器的成功通信，立即刷新心跳时间戳。
+      // 否则自愈刚完成时页面仍显示「长时间未通信（N 小时前）」——红色告警和
+      // 「已自动重新登记」同时挂着，用户会以为刚修好又坏了。
+      if (resp.ok) { markHeartbeatOk(); }
       return PushDB.Config.setMany(cfg).catch(function () { }).then(function () { return resp; });
     });
   }
@@ -948,7 +1045,7 @@
     refreshBtn.addEventListener('click', function () { syncLatest(false); });
     clearBtn.addEventListener('click', onClear);
 
-    // 列表内的删除 / 展开
+    // 列表内的删除 / 展开 / 复制
     messageList.addEventListener('click', function (e) {
       var btn = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
       if (!btn) { return; }
@@ -956,9 +1053,22 @@
       var id = Number(btn.getAttribute('data-id'));
       if (act === 'del') {
         onDelete(id);
+      } else if (act === 'copy') {
+        onCopyMessage(id);
       } else if (act === 'toggle') {
-        if (state.expanded[id]) { delete state.expanded[id]; } else { state.expanded[id] = true; }
-        render();
+        var nowExpanded = !state.expanded[id];
+        if (nowExpanded) { state.expanded[id] = true; } else { delete state.expanded[id]; }
+        // 只更新这一张卡片，不走 render()：整列 innerHTML 重建在 iOS 上
+        // 有几百毫秒卡顿，而展开/收起本质只是去掉一个 CSS class
+        var item = messageList.querySelector('.message-item[data-id="' + id + '"]');
+        if (item) {
+          var contentEl = item.querySelector('.message-content');
+          var toggleBtnEl = item.querySelector('.message-toggle');
+          if (contentEl) { contentEl.classList.toggle('clamped', !nowExpanded); }
+          if (toggleBtnEl) { toggleBtnEl.textContent = nowExpanded ? '收起' : '展开'; }
+        } else {
+          render();
+        }
       }
     });
 
@@ -972,7 +1082,7 @@
     searchInput.addEventListener('input', function () {
       state.keyword = searchInput.value || '';
       clearTimeout(searchTimer);
-      searchTimer = setTimeout(function () { render(); }, SEARCH_DEBOUNCE);
+      searchTimer = setTimeout(function () { renderSearch(); }, SEARCH_DEBOUNCE);
     });
 
     // 上拉自动加载：仅在用户真正滚动过之后才触发，避免首屏把全部历史拉空
@@ -987,6 +1097,10 @@
 
     // 回到前台：刷新活跃时间 + 拉一次最新消息
     document.addEventListener('visibilitychange', onForeground);
+
+    // 冷启动时 iOS 也可能恢复上次的滚动位置（页面状态恢复），同样拉回顶部；
+    // 通知点击带 ?m= 的场景不受影响——高亮定位发生在异步渲染之后，会覆盖这里的置顶
+    window.addEventListener('pageshow', function () { window.scrollTo(0, 0); });
   }
 
   // ---------- 启动 ----------
@@ -1045,9 +1159,12 @@
 
     loadLocalState().then(function () {
       render();
-      return syncLatest(true);
-    }).then(function () {
-      return initPush();
+      // 并行化：拉消息和订阅初始化互不依赖，同时开跑——原来串成一列，
+      // 订阅状态要等整个网络拉取 + SW 启动走完才第一次显示（冷启动好几秒）。
+      // renderHeartbeat 先用本地缓存乐观渲染订阅状态（确认中…）
+      renderHeartbeat();
+      syncLatest(true);
+      initPush();
     });
   }
 
@@ -1055,6 +1172,7 @@
     if (!('Notification' in window) || !('PushManager' in window) || !('serviceWorker' in navigator)) {
       setStatus('当前浏览器不支持 Web Push');
       subscribeBtn.disabled = true;
+      subChecked = true; // 不支持推送的环境没有「确认中」可言
       return Promise.resolve();
     }
 
@@ -1064,12 +1182,14 @@
         return reg.pushManager.getSubscription();
       })
       .then(function (sub) {
+        // 真实订阅结果到手，覆盖乐观渲染
+        subChecked = true;
         subscription = sub;
         updateSubscribeState();
         return healSubscription();
       })
       .then(function () {
-        if (subscription) { syncLatest(true); }
+        // 消息已由 init() 并行拉取，这里不再重复 syncLatest（原来每次冷开双份请求）
         heartbeat();
         // 启动兜底：权限已允许、有 Key、但订阅最终还是没了 → 红色告警。
         // 覆盖 healSubscription 之外的所有路径（SW 更新打断、createSubscription 超时等）。

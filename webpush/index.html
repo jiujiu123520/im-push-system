@@ -23,8 +23,8 @@
       document.write('<link rel="manifest" href="' + href + '">');
     })();
   </script>
-  <link rel="icon" href="/webpush/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="/webpush/icon.svg">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%22192%22%20height=%22192%22%20viewBox=%220%200%20192%20192%22%3E%3Crect%20width=%22192%22%20height=%22192%22%20rx=%2240%22%20fill=%22%234a90d9%22/%3E%3Cpath%20d=%22M96%2040c-19%200-34%2015-34%2034v20l-10%2020h88l-10-20V74c0-19-15-34-34-34z%22%20fill=%22%23ffffff%22/%3E%3Cpath%20d=%22M78%20130h36v8a18%2018%200%200%201-36%200z%22%20fill=%22%23ffffff%22/%3E%3C/svg%3E" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg%20xmlns=%22http://www.w3.org/2000/svg%22%20width=%22192%22%20height=%22192%22%20viewBox=%220%200%20192%20192%22%3E%3Crect%20width=%22192%22%20height=%22192%22%20rx=%2240%22%20fill=%22%234a90d9%22/%3E%3Cpath%20d=%22M96%2040c-19%200-34%2015-34%2034v20l-10%2020h88l-10-20V74c0-19-15-34-34-34z%22%20fill=%22%23ffffff%22/%3E%3Cpath%20d=%22M78%20130h36v8a18%2018%200%200%201-36%200z%22%20fill=%22%23ffffff%22/%3E%3C/svg%3E">
   <style>
     :root {
       /* 浅色主题 */
@@ -208,8 +208,13 @@
     .message-content.clamped {
       display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
     }
-    .message-toggle { margin-top: 2px; padding: 2px 0; font-size: 13px; }
-    .message-time { font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+    /* 搜索过滤的增量渲染：只切显隐不重建 DOM */
+    .message-item.hidden { display: none; }
+    .message-toggle { margin: 2px 0 -6px; padding: 8px 0; font-size: 14px; }
+    .message-time { display: flex; align-items: center; justify-content: space-between; font-size: 11px; color: var(--text-muted); margin-top: 6px; }
+    /* 热区放大：padding 撑大点击范围，负 margin 抵消占位——视觉几乎不变，但好点 */
+    .message-copy { background: none; border: none; padding: 10px 14px; margin: -10px -14px 0 0; color: var(--primary); font-size: 13px; line-height: 1.4; }
+    .message-copy:active { opacity: .6; }
     .empty { text-align: center; color: var(--text-sub); font-size: 13px; padding: 24px 0; }
     .list-footer { margin-top: 12px; text-align: center; }
     .list-footer button { width: auto; padding: 9px 22px; font-size: 14px; }
@@ -275,7 +280,7 @@
       <div id="load-sentinel" class="sentinel"></div>
     </div>
   </div>
-  <script src="/webpush/shared.js"></script>
-  <script src="/webpush/app.js"></script>
+  <script src="/webpush/shared.js?v=20261205"></script>
+  <script src="/webpush/app.js?v=20261206b"></script>
 </body>
 </html>

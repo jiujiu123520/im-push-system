@@ -61,8 +61,13 @@
 * **分页 / 上拉加载** — 服务端 `before_id` 游标，IntersectionObserver 触底加载（仅用户滚动过后才自动加载）
 * **IndexedDB 归档** — 页面与 Service Worker 共用同一存储层（`shared.js`），离线可读
 * **本地删除 / 清空** — 墓碑 `deleted_ids` + 清空水位线 `cleared_before_id`，刷新不会被历史消息刷回来
-* **订阅失联自愈** — `pushsubscriptionchange` 事件重建订阅上报；iOS 上该事件不可靠，另有「每次打开页面自检」兜底，订阅丢了自动重建
-* **长文展开** — 正文超 140 字折叠为 3 行，可展开
+* **订阅失联自愈** — `pushsubscriptionchange` 事件重建订阅上报；iOS 上该事件不可靠，另有「每次打开页面自检」兜底，订阅丢了自动重建，重建成功即刷新心跳状态显示
+* **一键复制全文** — 每条消息卡片「复制」按钮一键复制完整正文（长文折叠不影响，复制原始全文）
+* **长文展开** — 正文超 140 字折叠为 3 行，可展开；展开/收起只更新该卡片（不再整列重渲，即点即开）
+* **冷启动并行化 + 订阅状态乐观渲染** — 消息同步与订阅初始化并行执行；订阅状态先用本地缓存即时显示（确认中…），网络确认后自动修正
+* **增量渲染** — 新消息前插、删除移除单卡、搜索过滤显隐切换、追加加载尾部插入——高频操作均不再整列重建
+* **打开回顶部** — 冷启动与回前台自动回到最新消息；通知深链定位不受影响
+* **静态资源版本化缓存** — 入口页每次回源校验 + JS/图标缓存 1 天，`?v=` 版本号保证改版必生效（配合 nginx 分级缓存，见 `deploy/nginx/push-system.conf`）
 * **灵动岛 / 安全区避让** — `env(safe-area-inset-*)` + `100dvh`，iPhone 14 Pro 及以上机型标题不被灵动岛遮挡
 * **通知深链** — 点击通知直接定位到对应消息并高亮
 
@@ -111,8 +116,12 @@
 **所有安装 / 更新 / 卸载 / 运维操作的统一入口：`bash deploy/setup.sh`**
 
 ```bash
-# 国内服务器：下载并启动交互式主菜单
+# 国内服务器：下载并启动交互式主菜单（经 gh-proxy 加速）
 curl -sSL https://gh.jasonzeng.dev/https://raw.githubusercontent.com/jiujiu123520/im-push-system/main/deploy/setup.sh -o /tmp/setup.sh
+sudo bash /tmp/setup.sh
+
+# 海外服务器（直连 GitHub）
+curl -sSL https://raw.githubusercontent.com/jiujiu123520/im-push-system/main/deploy/setup.sh -o /tmp/setup.sh
 sudo bash /tmp/setup.sh
 ```
 
@@ -277,6 +286,7 @@ php bin/migrate_encrypt.php --apply    # 实际写入
 | iOS PWA 收不到推送 | 确认 iOS 16.4+ 且已「添加到主屏幕」；`/webpush/sw.js` 需带 `Service-Worker-Allowed` 响应头；到后台「订阅设备明细」确认该设备标记为「Web Push 订阅」 |
 | PWA 推送长期失效 | 打开 `/webpush/` 页面会自检订阅，失效会自动重建并在页头提示；若提示失败，检查 `web_push_subscriptions` 表该设备 `status` 是否为 0（网关返回 404/410 会被标记失效） |
 | Web Push 不弹通知 | 后端网关返回 200/201 只代表投递成功，不弹多为系统「勿扰 / 专注」静默；Android 另需检查通知渠道是否被禁用 |
+| PWA 打开慢 / 消息空白 / 功能缺失 | 检查是否在 QQ / 微信等内嵌浏览器打开（状态栏出现「◀ QQ」标记）——iOS 仅对主屏 Web App 投递推送，内嵌浏览器中缓存 / SW / IndexedDB 均受限，还可能把设备订阅搅成无法唤醒的 endpoint。请改用主屏图标或 Safari 打开 |
 | 端口 9501 / 9502 被占用 | `lsof -i :9501` 查进程，`systemctl restart` 自动清理；Swoole `package_max_length` 已设 250MB，Nginx `client_max_body_size` 同步为 250MB |
 | 推送失败 | 后台「推送记录」页看 `fail_reason` 与 `payload_size`（`push_logs` 表）；APK 类大包体注意 250MB 上限 |
 | WebSocket 鉴权循环断开 | 检查连接的幂等守卫与定时器管理（`build/hbuilderx/js/ws.js`）；判断「连接进行中」必须用 `connectTimer`/`authTimeoutTimer` 定时器，不能用会在重连态卡死的 `state` |
